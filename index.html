@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Ordenador de resultado do Cebraspe.</title>
+
+<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+
+<style>
+	body {
+		font-family: Arial, Helvetica, sans-serif;
+		margin: 24px;
+		line-height: 1.4;
+	}
+	textarea {
+		width: 100%;
+		max-width: 100%;
+		box-sizing: border-box;
+		font-family: Consolas, Monaco, monospace;
+	}
+	input[type="text"], select, button, input[type="submit"] {
+		margin: 4px 2px;
+		padding: 4px 6px;
+	}
+	.acoes {
+		margin-top: 10px;
+	}
+	.acoes button {
+		margin-right: 8px;
+	}
+	.nota {
+		color: #555;
+		font-size: 0.95em;
+	}
+</style>
+
+<script>
+let ultimoResultado = null;
+
+function Tabber(str, total) {
+	var ret = typeof str == 'string' ? str : str.toString();
+	for (var i = ret.length; i < total; ++i) ret += ' ';
+	return ret;
+}
+
+function Pad(num, total) {
+	var zero = total - num.toString().length + 1;
+	return Array(+(zero > 0 && zero)).join('0') + num;
+}
+
+function baixarArquivo(blob, nomeArquivo) {
+	var url = URL.createObjectURL(blob);
+	var a = document.createElement('a');
+	a.href = url;
+	a.download = nomeArquivo;
+	document.body.appendChild(a);
+	a.click();
+	document.body.removeChild(a);
+	URL.revokeObjectURL(url);
+}
+
+function obterNomeArquivo(extensao) {
+	var agora = new Date();
+	function p(n) { return String(n).padStart(2, '0'); }
+	var stamp = agora.getFullYear() + '_' +
+		p(agora.getMonth() + 1) + '_' +
+		p(agora.getDate()) + '-' +
+		p(agora.getHours()) + '_' +
+		p(agora.getMinutes()) + '_' +
+		p(agora.getSeconds());
+	return 'ordenacao_cebraspe-' + stamp + '.' + extensao;
+}
+
+function PegaCamposOrdenadores() {
+	var ids = ['#ordenador', '#ordenador2', '#ordenador3', '#ordenador4'];
+	var campos = [];
+	var usados = {};
+
+	for (var i = 0; i < ids.length; ++i) {
+		var valor = $(ids[i]).val().trim();
+
+		if (i === 0) {
+			if (valor.length === 0 || isNaN(valor)) {
+				alert('O primeiro campo de ordenação deve ser um valor numérico.');
+				$(ids[i]).select();
+				return null;
+			}
+		}
+
+		if (valor.length > 0) {
+			if (isNaN(valor)) {
+				alert('Todos os campos de ordenação preenchidos devem ser numéricos.');
+				$(ids[i]).select();
+				return null;
+			}
+
+			valor = parseInt(valor, 10);
+
+			if (usados[valor]) {
+				alert('Há campos de ordenação repetidos. Cada campo deve ser diferente.');
+				$(ids[i]).select();
+				return null;
+			}
+
+			usados[valor] = true;
+			campos.push(valor);
+		}
+	}
+
+	return campos;
+}
+
+function CriaCampoSomatorio(data) {
+	var somadores = $('#somadores').val().trim();
+	if (somadores.length === 0) return true;
+
+	somadores = somadores.split(',');
+
+	for (var i = 0; i < somadores.length; ++i) {
+		somadores[i] = somadores[i].trim();
+
+		if (isNaN(somadores[i])) {
+			alert('Digite os números dos campos a serem somados para formar um novo campo, ou deixe em branco caso um somatório não seja necessário.');
+			return false;
+		}
+
+		somadores[i] = parseInt(somadores[i], 10);
+
+		if (somadores[i] > data[0].length) {
+			alert('O último campo existente é ' + data[0].length + ', não existe um campo ' + somadores[i] + ' para somar.');
+			$('#somadores').select();
+			return false;
+		}
+	}
+
+	for (var i = 0; i < data.length; ++i) {
+		data[i].push(0);
+		for (var j = 0; j < somadores.length; ++j) {
+			var valor = data[i][somadores[j] - 1];
+			data[i][data[i].length - 1] += (typeof valor === 'number' ? valor : 0);
+		}
+	}
+
+	return true;
+}
+
+function FormataSaidaTxt(data) {
+	var output = '';
+	var longestNameLen = 0;
+
+	for (var i = 0; i < data.length; ++i) {
+		if (String(data[i][1]).length > longestNameLen) {
+			longestNameLen = String(data[i][1]).length;
+		}
+	}
+
+	for (var i = 0; i < data.length; ++i) {
+		output += Pad(i + 1, data.length.toString().length) + ' ' + Tabber(data[i][1], longestNameLen + 1);
+
+		for (var j = 2; j < data[i].length; ++j) {
+			var valor = data[i][j];
+			output += Tabber(typeof valor === 'number' ? valor.toFixed(2) : valor, 10);
+		}
+		output += '\n';
+	}
+
+	return output;
+}
+
+function escaparCsv(valor) {
+	if (valor === null || valor === undefined) return '';
+	valor = String(valor);
+	if (valor.includes('"') || valor.includes(',') || valor.includes('\n')) {
+		return '"' + valor.replace(/"/g, '""') + '"';
+	}
+	return valor;
+}
+
+function montarCabecalho(qtdCampos) {
+	var cabecalho = ['Posição'];
+	if (qtdCampos >= 1) cabecalho.push('Campo 1');
+	if (qtdCampos >= 2) cabecalho.push('Campo 2');
+	for (var i = 3; i <= qtdCampos; ++i) {
+		cabecalho.push('Campo ' + i);
+	}
+	return cabecalho;
+}
+
+function resultadoParaMatrizExportacao(resultado) {
+	var matriz = [];
+	var qtdCampos = resultado.data[0].length;
+	matriz.push(montarCabecalho(qtdCampos));
+
+	for (var i = 0; i < resultado.data.length; ++i) {
+		var linha = [i + 1];
+		for (var j = 0; j < resultado.data[i].length; ++j) {
+			linha.push(resultado.data[i][j]);
+		}
+		matriz.push(linha);
+	}
+
+	return matriz;
+}
+
+function FormataSaidaCsv(data) {
+	var linhas = [];
+	var cabecalho = montarCabecalho(data[0].length);
+	linhas.push(cabecalho.map(escaparCsv).join(','));
+
+	for (var i = 0; i < data.length; ++i) {
+		var linha = [i + 1];
+		for (var j = 0; j < data[i].length; ++j) {
+			var valor = data[i][j];
+			linha.push(typeof valor === 'number' ? valor.toFixed(2) : valor);
+		}
+		linhas.push(linha.map(escaparCsv).join(','));
+	}
+
+	return linhas.join('\n');
+}
+
+function FormataSaida(data) {
+	var output = $('#csv').val() === 'txt' ? FormataSaidaTxt(data) : FormataSaidaCsv(data);
+	$('#output').val(output);
+}
+
+function validarCamposOrdenacao(campoOrd, totalCampos) {
+	for (var i = 0; i < campoOrd.length; ++i) {
+		if (campoOrd[i] > totalCampos) {
+			alert('O último campo disponível é ' + totalCampos + ', não ' + campoOrd[i] + '.');
+			return false;
+		}
+	}
+	return true;
+}
+
+function ordenarDados(data, campoOrd) {
+	data.sort(function(a, b) {
+		for (var i = 0; i < campoOrd.length; ++i) {
+			var idx = campoOrd[i] - 1;
+			if (b[idx] != a[idx]) {
+				return b[idx] - a[idx];
+			}
+		}
+		return 0;
+	});
+}
+
+function processarDados() {
+	var campoOrd = PegaCamposOrdenadores();
+	if (campoOrd === null) return false;
+
+	var data = $('#input').val();
+
+	data = data
+		.replace(/\r/g, '')
+		.replace(/\n/g, ' ')
+		.replace(/\//g, '\n')
+		.replace(/\;/g, '\n')
+		.split('\n')
+		.map(function(item) { return item.trim(); })
+		.filter(function(item) { return item.length > 0; });
+
+	for (var i = 0; i < data.length; ++i) {
+		data[i] = data[i].split(',');
+
+		for (var j = 0; j < data[i].length; ++j) {
+			data[i][j] = data[i][j].trim();
+			if (data[i][j] !== '' && !isNaN(data[i][j])) {
+				data[i][j] = parseFloat(data[i][j]);
+			}
+		}
+	}
+
+	if (data.length === 0) {
+		alert('Nenhum dado válido foi informado.');
+		return false;
+	}
+
+	if (!CriaCampoSomatorio(data)) return false;
+	if (!validarCamposOrdenacao(campoOrd, data[0].length)) return false;
+
+	ordenarDados(data, campoOrd);
+	FormataSaida(data);
+
+	ultimoResultado = {
+		data: data,
+		camposOrdenacao: campoOrd.slice(),
+		formatoVisualizacao: $('#csv').val()
+	};
+
+	return true;
+}
+
+function exportarCsv() {
+	if (!ultimoResultado) {
+		alert('Primeiro clique em "Processar".');
+		return;
+	}
+
+	var csv = FormataSaidaCsv(ultimoResultado.data);
+	var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+	baixarArquivo(blob, obterNomeArquivo('csv'));
+}
+
+function exportarXlsx() {
+	if (!ultimoResultado) {
+		alert('Primeiro clique em "Processar".');
+		return;
+	}
+
+	var matriz = resultadoParaMatrizExportacao(ultimoResultado);
+	var ws = XLSX.utils.aoa_to_sheet(matriz);
+	var wb = XLSX.utils.book_new();
+	XLSX.utils.book_append_sheet(wb, ws, 'Ordenacao');
+	XLSX.writeFile(wb, obterNomeArquivo('xlsx'));
+}
+
+$(document).ready(function() {
+	$('#vai').on('submit', function(e) {
+		e.preventDefault();
+		processarDados();
+		return false;
+	});
+
+	$('#baixarCsv').on('click', function() {
+		exportarCsv();
+	});
+
+	$('#baixarXlsx').on('click', function() {
+		exportarXlsx();
+	});
+});
+</script>
+</head>
+<body>
+	<p><strong>Ordenador de resultado do Cebraspe</strong></p>
+
+	<p>
+		Exemplo de entrada:<br/>
+		10009632, Fulano de Tal, 53.50, 13.33 / 10009533, José das Medalhas, 50.28, 13.2 / 10009532, Maria da Silva, 48.5, 12.23 / 10009420, Quentin Tarantino, 33.12, 13.9 / 10009620, Walter Cunha, 32.00, 11.11 / 10009430, Bob Maconel, 60.00, 13.27 / 10009618, Fernando Pedrosa, 60.90, 12.6 / 10009633, Kim Jong-un, 99.97, 15 / 10009534, Vladimir Putin, 61.18, 11.8 / 10009705, William Jefferson Clinton, 61.18, 11.99
+	</p>
+
+	<textarea id="input" rows="14" cols="130"></textarea><br/>
+
+	<form id="vai">
+		<p>
+			Criar campo extra somando os campos
+			<input type="text" id="somadores" size="10" value="3,4"/>
+			(separe-os por vírgula)
+			<br/>
+
+			Ordenar pelo campo <input type="text" id="ordenador" size="2" value="3"/>
+			e depois pelo campo <input type="text" id="ordenador2" size="2"/>
+			e depois pelo campo <input type="text" id="ordenador3" size="2"/>
+			e depois pelo campo <input type="text" id="ordenador4" size="2"/>,
+			gerar
+
+			<select id="csv">
+				<option value="txt">texto plano</option>
+				<option value="csv">CSV</option>
+			</select>
+
+			<input type="submit" value="Processar"/>
+		</p>
+	</form>
+
+	<div class="acoes">
+		<button type="button" id="baixarCsv">Baixar CSV</button>
+		<button type="button" id="baixarXlsx">Baixar XLSX</button>
+	</div>
+
+	<p class="nota">
+		Os botões de download exportam o último resultado processado.
+	</p>
+
+	<textarea id="output" rows="16" cols="130">(saída...)</textarea>
+
+	<p><i>O código fonte original deste script é livre:
+		<a target="_blank" href="https://github.com/BacalhauNaBrisa/cebraspe" rel="noopener noreferrer">github.com/BacalhauNaBrisa/cebraspe</a></i></p>
+</body>
+</html>
